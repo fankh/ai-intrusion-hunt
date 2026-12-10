@@ -57,8 +57,8 @@ HUNT_HISTORY = [
 ]
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="hunt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--allowlist", help="allowlist file (see allowlist.example.conf)")
     ap.add_argument("--days", type=int, default=30, help="how far back to read logs and file times (default 30)")
     ap.add_argument("--state", default="/var/lib/ai-intrusion-hunt", help="baseline directory")
@@ -69,7 +69,7 @@ def main():
     ap.add_argument("--max-ips-per-account", type=int, default=3, help="distinct login sources before an account is flagged")
     ap.add_argument("--auth-log", action="append", help="read this auth log instead of the system ones (testing)")
     ap.add_argument("--no-suid", action="store_true", help="skip the SUID file walk")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
 
     allow = Allowlist(a.allowlist)
     em = Emitter(a.out, "hunt")
@@ -102,6 +102,7 @@ def main():
     safe("history", check_history, em)
     safe("baseline", compare_baseline, em, a, snap, allow)
     em.close()
+    return dict(em.counts)
 
 
 # ----------------------------------------------------------------------------- logins

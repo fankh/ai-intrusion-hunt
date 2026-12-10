@@ -25,19 +25,10 @@ def ts(s):
     return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("files", nargs="+")
-    ap.add_argument("--allowlist")
-    ap.add_argument("--min-hosts", type=int, default=3, help="hosts one key/source must reach to be flagged (default 3)")
-    ap.add_argument("--window-min", type=int, default=120, help="time window for spread detection, minutes (default 120)")
-    ap.add_argument("--report", default="report.md")
-    ap.add_argument("--timeline", default="timeline.csv")
-    a = ap.parse_args()
-    allow = Allowlist(a.allowlist)
-
+def load(files):
+    """Read JSON-lines result files; return (records, {host: run metadata})."""
     recs, hosts_meta = [], {}
-    for f in a.files:
+    for f in files:
         for line in open(f, encoding="utf-8", errors="replace"):
             line = line.strip()
             if not line:
@@ -46,10 +37,16 @@ def main():
                 r = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(r, dict):
+                continue
             recs.append(r)
             if r.get("kind") == "meta" and r.get("title") == "hunt run started":
-                hosts_meta[r["host"]] = r["detail"]
+                hosts_meta[r.get("host")] = r.get("detail", {})
+    return recs, hosts_meta
 
+
+def analyze(recs, allow, min_hosts=3, window_min=120):
+    """Return (host findings, fleet findings). Fleet findings are (severity, check, title, detail) tuples."""
     logins = [r for r in recs if r.get("check") == "ssh-login"]
     keys = [r for r in recs if r.get("check") == "ssh-key"]
     findings = [r for r in recs if r.get("kind") == "finding"]
@@ -61,9 +58,9 @@ def main():
         by_src[r["detail"]["src"]].append(r)
     for src, rs in by_src.items():
         rs.sort(key=lambda r: r["ts_utc"])
-        best = _window_hosts(rs, a.window_min)
-        if len(best[0]) >= a.min_hosts:
-            fleet.append(("low" if allow.login_ok(src) else "high", "spread-from-source", "one source logged in to %d hosts within %d min" % (len(best[0]), a.window_min),
+        best = _window_hosts(rs, window_min)
+        if len(best[0]) >= min_hosts:
+            fleet.append(("low" if allow.login_ok(src) else "high", "spread-from-source", "one source logged in to %d hosts within %d min" % (len(best[0]), window_min),
                           {"src": src, "src_allowed": allow.login_ok(src), "hosts": sorted(best[0]),
                            "first_utc": best[1], "last_utc": best[2], "accounts": sorted({r["detail"]["user"] for r in rs})}))
 
@@ -74,7 +71,7 @@ def main():
             by_key[r["detail"]["key_fp"]].append(r)
     for fp, rs in by_key.items():
         hosts = sorted({r["host"] for r in rs})
-        if len(hosts) >= a.min_hosts:
+        if len(hosts) >= min_hosts:
             rs.sort(key=lambda r: r["ts_utc"])
             inside = all(allow.login_ok(r["detail"]["src"]) for r in rs)
             fleet.append(("low" if inside else "high", "spread-by-key", "one SSH key logged in to %d hosts" % len(hosts),
@@ -89,7 +86,7 @@ def main():
         key_hosts[r["detail"]["key_fp"]].add(r["host"])
         key_users[r["detail"]["key_fp"]].add(r["detail"]["user"])
     for fp, hs in sorted(key_hosts.items(), key=lambda x: -len(x[1])):
-        if len(hs) >= a.min_hosts:
+        if len(hs) >= min_hosts:
             fleet.append(("medium", "key-reach", "one key opens %d hosts (one leak = all of them)" % len(hs),
                           {"key_fp": fp, "hosts": sorted(hs), "accounts": sorted(key_users[fp])}))
 
@@ -116,14 +113,33 @@ def main():
         if len(hs) >= 2:
             fleet.append(("medium", "secret-reused", "the same secret is stored on %d hosts" % len(hs),
                           {"secret_fp": fp, "hosts": sorted(hs)}))
+    return findings, fleet
 
-    # timeline (UTC)
-    with open(a.timeline, "w", newline="", encoding="utf-8") as f:
+
+def write_timeline(recs, path):
+    """All findings and events, oldest first, times in UTC."""
+    with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["ts_utc", "host", "severity", "check", "title", "detail"])
         for r in sorted((r for r in recs if r.get("kind") in ("finding", "event")), key=lambda r: r["ts_utc"]):
             w.writerow([r["ts_utc"], r["host"], r["severity"], r["check"], r["title"],
                         json.dumps(r.get("detail", {}), ensure_ascii=False, sort_keys=True)])
+
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="aggregate", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("files", nargs="+")
+    ap.add_argument("--allowlist")
+    ap.add_argument("--min-hosts", type=int, default=3, help="hosts one key/source must reach to be flagged (default 3)")
+    ap.add_argument("--window-min", type=int, default=120, help="time window for spread detection, minutes (default 120)")
+    ap.add_argument("--report", default="report.md")
+    ap.add_argument("--timeline", default="timeline.csv")
+    a = ap.parse_args(argv)
+    allow = Allowlist(a.allowlist)
+    recs, hosts_meta = load(a.files)
+    findings, fleet = analyze(recs, allow, a.min_hosts, a.window_min)
+    write_timeline(recs, a.timeline)
 
     # report
     L = ["# AI intrusion hunt: fleet report", "",

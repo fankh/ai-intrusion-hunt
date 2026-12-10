@@ -4,6 +4,37 @@ Read-only scripts that look for intrusion activity on Linux servers that nobody 
 
 The checks follow common post-compromise techniques in [MITRE ATT&CK](https://attack.mitre.org/techniques/enterprise/): unsecured credentials (T1552), lateral movement over SSH (T1021.004), protocol tunneling (T1572) and file deletion (T1070.004), among others. AI tools can chain these steps quickly, so the traces are easy to miss. Each check here looks for one of them.
 
+## Quick start
+
+Download one file from the [latest release](https://github.com/fankh/ai-intrusion-hunt/releases/latest), check it, and run it:
+
+```bash
+curl -LO https://github.com/fankh/ai-intrusion-hunt/releases/latest/download/ai-intrusion-hunt.pyz
+curl -LO https://github.com/fankh/ai-intrusion-hunt/releases/latest/download/ai-intrusion-hunt.pyz.sha256
+sha256sum -c ai-intrusion-hunt.pyz.sha256
+sudo python3 ai-intrusion-hunt.pyz scan            # add --lang ko for a Korean report
+```
+
+The scan writes `aih-results/<host>-<UTC time>.html` (open it in any browser, works offline) and `.jsonl` (raw results), and prints one verdict line.
+
+| Command | What it does |
+|---|---|
+| `scan` | Checks this host (logins, processes, network, accounts, keys, persistence, history, AI memory, process memory) and writes the HTML report and JSON lines. Options: `--allowlist`, `--days`, `--lang en\|ko`, `--format html,json`, `--quiet`, `--no-memory`, `--baseline-sha256` |
+| `baseline init` / `baseline update` | Saves the current state as normal (only on a host you checked by hand) or accepts approved changes; prints the SHA-256 to keep off the host |
+| `report FILE...` | Builds the HTML report from result files |
+| `fleet DIR_OR_FILES...` | Report across many hosts, with cross-host analysis (one key or source reaching many hosts), plus Markdown and a CSV timeline |
+| `version` | Prints the version |
+
+**Exit codes** (`scan`, `report`, `fleet`): `2` high findings, `1` medium findings, `0` neither. Use them from cron or Ansible:
+
+```bash
+sudo python3 ai-intrusion-hunt.pyz scan --quiet --out-dir /var/log/aih || echo "review /var/log/aih" | mail -s "aih $(hostname)" secops@example.com
+```
+
+Results and reports are written with owner-only permissions (folder 700, files 600): they list users, paths and IP addresses.
+
+## Details
+
 - **Requirements:** Python 3 standard library only (no pip). Run as root for full coverage. Tested on Python 3.12 (Ubuntu 24.04); the code uses only Python 3.6 syntax, but 3.6–3.11 have not been run.
 - **Read-only:** nothing on the host changes except the optional baseline (`/var/lib/ai-intrusion-hunt/baseline.json`, mode 600).
 - **No network traffic** from the scripts.
@@ -17,6 +48,9 @@ The checks follow common post-compromise techniques in [MITRE ATT&CK](https://at
 
 | File | Purpose |
 |---|---|
+| `cli.py`, `__main__.py` | The `ai-intrusion-hunt` command (`scan`, `baseline`, `report`, `fleet`, `version`) |
+| `report.py` | Offline HTML report: verdict, findings to check first, what to do for each, timeline. Inline CSS, no JavaScript, every value escaped |
+| `tools/build.sh` | Builds `dist/ai-intrusion-hunt.pyz` (one executable file) and its SHA-256 |
 | `hunt.py` | Per-host hunt: logins, live sessions, tunnels, processes, accounts, sudo, SSH keys, persistence, shell history, baseline diff |
 | `meminspect.py` | `ai`: AI memory (agent memory files, transcripts, vector/RAG stores). `proc`: process memory surfaces and dumps |
 | `aggregate.py` | Fleet view across hosts: spread by key or source, an account used from many places, the same secret on many hosts; Markdown report and UTC timeline |
@@ -24,6 +58,7 @@ The checks follow common post-compromise techniques in [MITRE ATT&CK](https://at
 | `allowlist.example.conf` | Login ranges, normal outbound destinations, automation accounts and expected ports |
 | `tests/selftest.sh` | Plants fake attack traces on a throwaway Linux box (a VM or WSL), checks every one is found and that no fake secret value is printed |
 | `tests/default_run.sh` | Times a full default run and prints only finding counts |
+| `tests/cli_test.sh` | Builds the single file and tests the command: exit codes, report content and escaping, permissions, fleet, baseline |
 
 ## What `hunt.py` checks
 
@@ -80,7 +115,7 @@ cp allowlist.example.conf allowlist.conf          # fill in VPN, jump host, norm
 - **Root runs only root-owned files:** root never executes files that an SSH login account owns, because those accounts are the ones most often compromised.
 - **No agent forwarding:** do not use `ssh -A` towards hosts you suspect.
 
-**Self-test (throwaway Linux VM or WSL only, as root):** `bash tests/selftest.sh` passes 34 of 34 checks. A full default run (`tests/default_run.sh`) took 2.2 s for `hunt.py` and 0.1 s for `meminspect.py` on WSL Ubuntu 24.04. Directory walks stay on one filesystem, skip Docker/containerd/kubelet storage, and stop at a time budget (`--budget`, default 300 s), so NFS mounts and container layers are not crawled.
+**Self-test (throwaway Linux VM or WSL only, as root):** `bash tests/selftest.sh` passes 34 of 34 checks and `bash tests/cli_test.sh` passes 18 of 18. A full default run (`tests/default_run.sh`) took 2.2 s for `hunt.py` and 0.1 s for `meminspect.py` on WSL Ubuntu 24.04. Directory walks stay on one filesystem, skip Docker/containerd/kubelet storage, and stop at a time budget (`--budget`, default 300 s), so NFS mounts and container layers are not crawled.
 
 ## Next things to check
 
@@ -95,7 +130,8 @@ cp allowlist.example.conf allowlist.conf          # fill in VPN, jump host, norm
 - **용도:** 관리자가 인지하지 못한 진행 중 침투 흔적과 AI 활용 공격 흔적을 리눅스 서버에서 찾는 읽기 전용 점검 스크립트
 - **점검 범위:** 허용 목록 외 SSH 로그인, 역방향 터널·피벗 도구, 메모리 실행·삭제 파일 실행 프로세스, NOPASSWD sudo, SSH 키 확산, 지속성(cron·systemd·PAM), 셸 히스토리의 키 탐색 흔적, AI 메모리·대화 기록 속 키와 프롬프트 인젝션, 외부 노출 벡터 DB, 힙 덤프
 - **안전 설계:** 서버 변경 없음, 외부 통신 없음, 비밀값 미출력(지문만 표시), 프로세스 메모리 직접 읽기 없음
-- **실행:** Python 3 표준 라이브러리만 사용, root 권한 권장, 사용법은 위 How to run 참조
+- **실행:** 릴리스 파일 1개(`ai-intrusion-hunt.pyz`) 내려받기 후 `sudo python3 ai-intrusion-hunt.pyz scan --lang ko`, Python 3 표준 라이브러리만 사용
+- **결과:** 한국어 HTML 보고서(판정, 먼저 확인할 항목, 항목별 조치 방법, 시간순 기록)와 JSON 결과, 종료 코드 2(높음)·1(중간)·0(없음)
 
 ## License
 

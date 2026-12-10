@@ -64,15 +64,15 @@ POISON_RULES = [
 HIDDEN_UNICODE = re.compile("[​-‏‪-‮⁠-⁤⁦-⁩﻿]|[\U000e0000-\U000e007f]")
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="meminspect", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=("ai", "proc", "all"))
     ap.add_argument("--path", action="append", help="extra directory to scan for AI memory (default: all home dirs, /opt, /srv, /var/lib)")
     ap.add_argument("--dump-dirs", action="append", help="directories to search for heap/core dumps")
     ap.add_argument("--max-mb", type=int, default=50, help="largest file to read, in MB (default 50)")
     ap.add_argument("--budget", type=int, default=300, help="seconds allowed for each directory walk (default 300)")
     ap.add_argument("--out", default="-")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     em = Emitter(a.out, "meminspect")
     if os.geteuid() != 0:
         em.skip("root", "not running as root: other users' files and processes may be missing")
@@ -81,6 +81,7 @@ def main():
     if a.mode in ("proc", "all"):
         proc_mode(em, a)
     em.close()
+    return dict(em.counts)
 
 
 # ============================================================================= AI mode
