@@ -18,7 +18,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SEVERITIES = ("info", "low", "medium", "high")
 
 # ----------------------------------------------------------------------------- secrets

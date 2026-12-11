@@ -309,3 +309,94 @@ def build(recs, hosts_meta, findings, fleet, lang="en"):
     out.append("</tbody></table>")
     out.append("<footer>%s</footer></div></body></html>" % _e(t["readonly"].format(v=ihlib.VERSION)))
     return "\n".join(out), verdict
+
+
+# ---- terminal output -------------------------------------------------------------------------
+
+_BIDI = {0x200E, 0x200F, 0x061C} | set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A))
+
+
+def _t(v, limit=None):
+    """Make a value safe to print: control characters (ESC, CR, C1 such as CSI) and bidi overrides
+    become visible \\xNN or \\uNNNN, so log fields chosen by an attacker cannot drive the terminal."""
+    s = str(v)
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if o < 0x20 or 0x7F <= o <= 0x9F:
+            out.append("\\x%02x" % o)
+        elif o in _BIDI:
+            out.append("\\u%04x" % o)
+        else:
+            out.append(ch)
+    s = "".join(out)
+    return s if limit is None or len(s) <= limit else s[:limit] + "…"
+
+
+_ANSI = {"high": "1;31", "medium": "1;33", "low": "36", "info": "2", "ok": "1;32", "dim": "2", "bold": "1"}
+
+
+def text(recs, hosts_meta, findings, fleet, lang="en", color=False, all_details=False):
+    """Plain-text report for the terminal: verdict, findings grouped as in the HTML report, what to do,
+    and skipped checks. Low findings are one line each unless all_details; info is left to the HTML."""
+    t = T.get(lang, T["en"])
+
+    def c(kind, s):
+        return "\033[%sm%s\033[0m" % (_ANSI[kind], s) if color else s
+
+    counts = Counter(r.get("severity") for r in findings)
+    for f in fleet:
+        counts[f[0]] += 1
+    verdict = "high" if counts["high"] else "medium" if counts["medium"] else "ok"
+    hosts = sorted(h for h in hosts_meta if h)
+    nonroot = sorted({h for h in hosts if hosts_meta[h].get("euid") not in (0, None)})
+    out = [c("bold", t["title"]),
+           c("dim", "%s: %s · %s" % (t["hosts"], _t(", ".join(hosts) or "-"), t["times"]))]
+    if nonroot:
+        out.append(c("medium", "%s: %s" % (t["root_no"], _t(", ".join(nonroot)))))
+    vt = {"high": t["v_high"], "medium": t["v_medium"], "ok": t["v_ok"]}[verdict]
+    out += ["", c(verdict, vt), t["count_line"].format(h=counts["high"], m=counts["medium"], l=counts["low"])]
+    if verdict == "ok":
+        out.append(c("dim", t["v_ok_note"]))
+
+    def block(sev, check, title, host=None, when=None, detail=None, count=1, full=True):
+        tag = c(sev, "[%s]" % t["sev"].get(sev, sev).upper())
+        head = "%s %s%s" % (tag, _t(title, 200), " (×%d)" % count if count > 1 else "")
+        meta = " · ".join(_t(x, 120) for x in (host, check, when) if x)
+        lines = [head, "    " + c("dim", meta)] if meta else [head]
+        if full:
+            lines.append("    %s: %s" % (c("bold", t["fix"]), fix_for(check or "", lang)))
+            for k, v in sorted((detail or {}).items()):
+                lines.append("    %s %s" % (c("dim", _t(k, 40) + ":"), _t(_val(v, 400), 400)))
+        return lines
+
+    if fleet:
+        out += ["", c("bold", "== %s ==" % t["fleet"])]
+        for sev, check, title, d in sorted(fleet, key=lambda x: SEV_RANK.get(x[0], 9)):
+            out += block(sev, check, title, detail=d)
+
+    ordered = sorted(findings, key=lambda r: (SEV_RANK.get(r.get("severity"), 9), r.get("host") or "", r.get("check") or "", r.get("ts_utc") or ""))
+    shown = [g for g in _groups(ordered) if g[0][0] in ("high", "medium", "low")]
+    out += ["", c("bold", "== %s ==" % t["all"])]
+    if not shown:
+        out.append(t["none"])
+    for (sev, check, title, host), rs in shown[:300]:
+        times = sorted(r.get("ts_utc") or "" for r in rs)
+        when = times[0] if len(set(times)) == 1 else "%s … %s" % (times[0], times[-1])
+        detail = rs[0].get("detail") if len(rs) == 1 else _merge(r.get("detail") for r in rs)
+        out += block(sev, check, title, host, when, detail, len(rs), full=all_details or sev != "low")
+    if len(shown) > 300:
+        out.append(c("dim", t["more"].format(n=sum(len(x[1]) for x in shown[300:]))))
+
+    skipped = defaultdict(set)
+    for r in recs:
+        if r.get("title") == "check skipped":
+            skipped[r.get("host")].add("%s: %s" % (r.get("check"), (r.get("detail") or {}).get("reason", "")))
+    out += ["", c("bold", "== %s ==" % t["skipped"])]
+    if skipped:
+        for h, cs in sorted(skipped.items(), key=lambda x: str(x[0])):
+            out.append("  %s: %s" % (_t(h), _t("; ".join(sorted(cs)), 600)))
+    else:
+        out.append(t["none"])
+    out += ["", c("dim", t["readonly"].format(v=ihlib.VERSION))]
+    return "\n".join(out), verdict

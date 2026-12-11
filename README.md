@@ -13,15 +13,16 @@ curl -LO https://github.com/fankh/ai-intrusion-hunt/releases/latest/download/ai-
 curl -LO https://github.com/fankh/ai-intrusion-hunt/releases/latest/download/ai-intrusion-hunt.pyz.sha256
 sha256sum -c ai-intrusion-hunt.pyz.sha256
 sudo python3 ai-intrusion-hunt.pyz scan            # add --lang ko for a Korean report
+sudo python3 ai-intrusion-hunt.pyz scan --cli      # also print the findings in the terminal; the HTML report is still written
 ```
 
 The scan writes `aih-results/<host>-<UTC time>.html` (open it in any browser, works offline) and `.jsonl` (raw results), and prints one verdict line.
 
 | Command | What it does |
 |---|---|
-| `scan` | Checks this host (logins, processes, network, accounts, keys, persistence, history, AI memory, process memory) and writes the HTML report and JSON lines. Options: `--allowlist`, `--days`, `--lang en\|ko`, `--format html,json`, `--quiet`, `--no-memory`, `--baseline-sha256` |
+| `scan` | Checks this host (logins, processes, network, accounts, keys, persistence, history, AI memory, process memory) and writes the HTML report and JSON lines. Options: `--allowlist`, `--days`, `--lang en\|ko`, `--format html,json`, `--cli` (findings, what to do and skipped checks printed in the terminal, HTML still written; `--details`, `--color auto\|always\|never`), `--quiet`, `--no-memory`, `--baseline-sha256` |
 | `baseline init` / `baseline update` | Saves the current state as normal (only on a host you checked by hand) or accepts approved changes; prints the SHA-256 to keep off the host |
-| `report FILE...` | Builds the HTML report from result files |
+| `report FILE...` | Builds the HTML report from result files; `--cli` also prints it in the terminal |
 | `fleet DIR_OR_FILES...` | Report across many hosts, with cross-host analysis (one key or source reaching many hosts), plus Markdown and a CSV timeline |
 | `version` | Prints the version |
 
@@ -49,7 +50,7 @@ Results and reports are written with owner-only permissions (folder 700, files 6
 | File | Purpose |
 |---|---|
 | `cli.py`, `__main__.py` | The `ai-intrusion-hunt` command (`scan`, `baseline`, `report`, `fleet`, `version`) |
-| `report.py` | Offline HTML report: verdict, findings to check first, what to do for each, timeline. Inline CSS, no JavaScript, every value escaped |
+| `report.py` | Offline HTML report (verdict, findings to check first, what to do for each, timeline; inline CSS, no JavaScript, every value escaped) and the `--cli` terminal view (control characters and bidi overrides from results shown as `\xNN`, so log fields cannot drive the terminal) |
 | `tools/build.sh` | Builds `dist/ai-intrusion-hunt.pyz` (one executable file) and its SHA-256 |
 | `hunt.py` | Per-host hunt: logins, live sessions, tunnels, processes, accounts, sudo, SSH keys, persistence, shell history, baseline diff |
 | `meminspect.py` | `ai`: AI memory (agent memory files, transcripts, vector/RAG stores). `proc`: process memory surfaces and dumps |
@@ -130,7 +131,7 @@ cp allowlist.example.conf allowlist.conf          # fill in VPN, jump host, norm
 - **용도:** 관리자가 인지하지 못한 진행 중 침투 흔적과 AI 활용 공격 흔적을 리눅스 서버에서 찾는 읽기 전용 점검 스크립트
 - **점검 범위:** 허용 목록 외 SSH 로그인, 역방향 터널·피벗 도구, 메모리 실행·삭제 파일 실행 프로세스, NOPASSWD sudo, SSH 키 확산, 지속성(cron·systemd·PAM), 셸 히스토리의 키 탐색 흔적, AI 메모리·대화 기록 속 키와 프롬프트 인젝션, 외부 노출 벡터 DB, 힙 덤프
 - **안전 설계:** 서버 변경 없음, 외부 통신 없음, 비밀값 미출력(지문만 표시), 프로세스 메모리 직접 읽기 없음
-- **실행:** 릴리스 파일 1개(`ai-intrusion-hunt.pyz`) 내려받기 후 `sudo python3 ai-intrusion-hunt.pyz scan --lang ko`, Python 3 표준 라이브러리만 사용
+- **실행:** 릴리스 파일 1개(`ai-intrusion-hunt.pyz`) 내려받기 후 `sudo python3 ai-intrusion-hunt.pyz scan --lang ko`, 터미널 결과 출력은 `--cli` 추가(HTML 보고서 동시 생성), Python 3 표준 라이브러리만 사용
 - **결과:** 한국어 HTML 보고서(판정, 먼저 확인할 항목, 항목별 조치 방법, 시간순 기록)와 JSON 결과, 종료 코드 2(높음)·1(중간)·0(없음)
 
 ## License

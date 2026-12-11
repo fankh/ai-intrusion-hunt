@@ -39,6 +39,19 @@ J
 [ "$rc" = 2 ] && ok "report exit code" || no "report exit code ($rc)"
 if grep -q -E "<script>alert|<img src=x|<svg onload" "$T/evil.html"; then no "unescaped markup in report"; else ok "attacker strings are escaped"; fi
 
+# --cli: findings in the terminal, HTML still written, terminal escapes neutralised
+"$APP" scan --cli --color never --auth-log "$T/auth.log" --days 3650 --state "$T/state3" --no-suid --path "$T/proj" \
+  --dump-dirs "$T" --budget 60 --out-dir "$T/cliout" > "$T/cli.txt" 2>/dev/null; rc=$?
+[ "$rc" = 2 ] && grep -q "^\[HIGH\] " "$T/cli.txt" && grep -q "What to do:" "$T/cli.txt" && grep -q "^ACTION NEEDED" "$T/cli.txt" \
+  && ls "$T"/cliout/*.html >/dev/null 2>&1 && ok "--cli prints findings and keeps the HTML report" || no "--cli scan ($rc)"
+grep -q "sk-ant-FAKE" "$T/cli.txt" && no "secret leaked into --cli output" || ok "no secret value in --cli output"
+printf '%s\n' '{"ts_utc":"2025-03-14T00:00:01Z","host":"h1","tool":"hunt","kind":"finding","severity":"high","check":"proc-tmp-exec","title":"x\u001b]0;pwn\u0007\u001b[2J\u009b31m\u202egnp.exe","detail":{"cmd":"a\rb\u001b[1A"}}' > "$T/esc.jsonl"
+"$APP" report "$T/esc.jsonl" --html "$T/esc.html" --cli --color always > "$T/esc.txt"; rc=$?
+if [ "$rc" = 2 ] && [ -s "$T/esc.html" ] && python3 -c "import sys; s = open(sys.argv[1], encoding='utf-8').read().replace('\x1b[0m', '').replace('\x1b[1;31m', '').replace('\x1b[2m', '').replace('\x1b[1m', ''); sys.exit(any(c in s for c in '\x1b\r\x07\x9b‮'))" "$T/esc.txt" && grep -q '\\x1b\[2J' "$T/esc.txt"; then
+  ok "--cli neutralises terminal escapes from results"; else no "--cli escapes ($rc)"; fi
+"$APP" report "$T/esc.jsonl" --html "$T/x.html" --cli --quiet >/dev/null 2>"$T/err.txt"
+grep -q "cannot be used together" "$T/err.txt" && ok "--cli with --quiet is refused" || no "--cli --quiet"
+
 # medium only -> exit 1
 printf '%s\n' '{"ts_utc":"2025-03-14T00:00:00Z","host":"h3","tool":"hunt","kind":"finding","severity":"medium","check":"sudo-nopasswd","title":"t","detail":{}}' > "$T/med.jsonl"
 "$APP" report "$T/med.jsonl" --html "$T/med.html" --quiet > /dev/null; rc=$?

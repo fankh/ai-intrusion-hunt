@@ -12,6 +12,9 @@ Read-only: nothing on the host changes except the baseline, nothing is sent over
 and secrets are shown only as fingerprints.
 
 Exit codes for scan, report and fleet: 2 = high findings, 1 = medium findings, 0 = neither.
+
+Add --cli to scan, report or fleet to also print the findings in the terminal; the HTML report is
+still written.
 """
 import argparse
 import contextlib
@@ -50,13 +53,33 @@ def _quiet_ctx(quiet):
     return contextlib.redirect_stderr(io.StringIO()) if quiet else contextlib.ExitStack()
 
 
-def _render(files, allowlist, lang, html_path, md_path=None, timeline_path=None, min_hosts=3, window_min=120):
+def _use_color(mode):
+    if mode == "always":
+        return True
+    if mode == "never" or os.environ.get("NO_COLOR"):
+        return False
+    return sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+
+
+def _print_text(s):
+    try:
+        print(s)
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding or "ascii"
+        print(s.encode(enc, "backslashreplace").decode(enc))
+
+
+def _render(files, allowlist, lang, html_path, md_path=None, timeline_path=None, min_hosts=3, window_min=120,
+            cli=None):
     recs, hosts_meta = aggregate.load(files)
     allow = ihlib.Allowlist(allowlist)
     findings, fleet = aggregate.analyze(recs, allow, min_hosts, window_min)
     page, verdict = report.build(recs, hosts_meta, findings, fleet, lang)
     if html_path:
         _write_private(html_path, page)
+    if cli:
+        body, _ = report.text(recs, hosts_meta, findings, fleet, lang, _use_color(cli.color), cli.details)
+        _print_text(body + "\n")
     if md_path or timeline_path:
         argv = list(files) + ["--min-hosts", str(min_hosts), "--window-min", str(window_min),
                               "--report", md_path or os.devnull, "--timeline", timeline_path or os.devnull]
@@ -106,7 +129,7 @@ def cmd_scan(a):
             if not a.no_memory:
                 meminspect.main(margs)
         html_path = base + ".html" if "html" in a.format else None
-        verdict, counts = _render([jsonl], a.allowlist, a.lang, html_path)
+        verdict, counts = _render([jsonl], a.allowlist, a.lang, html_path, cli=a if a.cli else None)
     finally:
         os.umask(old)
     if "json" not in a.format:
@@ -154,9 +177,18 @@ def cmd_report(a, fleet=False):
         sys.exit("no result files (.jsonl) found")
     md = a.md if not fleet else (a.md or os.path.splitext(a.html)[0] + ".md")
     tl = a.timeline if not fleet else (a.timeline or os.path.splitext(a.html)[0] + ".csv")
-    verdict, counts = _render(files, a.allowlist, a.lang, a.html, md, tl, a.min_hosts, a.window_min)
+    verdict, counts = _render(files, a.allowlist, a.lang, a.html, md, tl, a.min_hosts, a.window_min,
+                              cli=a if a.cli else None)
     _summary(verdict, counts, [] if a.quiet else [a.html, md, tl])
     return EXIT[verdict]
+
+
+def _add_cli_opts(p):
+    p.add_argument("--cli", action="store_true",
+                   help="also print the findings, what to do and skipped checks in the terminal (HTML is still written)")
+    p.add_argument("--details", action="store_true", help="with --cli: show details for low findings too")
+    p.add_argument("--color", choices=("auto", "always", "never"), default="auto",
+                   help="with --cli: colour output (default auto: only on a terminal, off when NO_COLOR is set)")
 
 
 def build_parser():
@@ -179,6 +211,7 @@ def build_parser():
     s.add_argument("--path", action="append", help="extra directory to scan for AI memory")
     s.add_argument("--dump-dirs", action="append", help="directories to search for heap/core dumps")
     s.add_argument("--auth-log", action="append", help=argparse.SUPPRESS)
+    _add_cli_opts(s)
 
     b = sub.add_parser("baseline", help="save or accept the current state as normal")
     b.add_argument("action", choices=("init", "update"), help="init: first baseline on a host checked by hand; update: accept approved changes")
@@ -199,6 +232,7 @@ def build_parser():
         r.add_argument("--min-hosts", type=int, default=3)
         r.add_argument("--window-min", type=int, default=120)
         r.add_argument("--quiet", action="store_true")
+        _add_cli_opts(r)
 
     sub.add_parser("version", help="print the version")
     return ap
@@ -207,6 +241,8 @@ def build_parser():
 def main(argv=None):
     ap = build_parser()
     a = ap.parse_args(argv)
+    if getattr(a, "cli", False) and a.quiet:
+        ap.error("--cli and --quiet cannot be used together")
     if a.cmd == "scan":
         a.format = {x.strip() for x in a.format.split(",") if x.strip()}
         if not a.format or not a.format <= {"html", "json"}:
